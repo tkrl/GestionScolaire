@@ -1,0 +1,12 @@
+#!/bin/bash
+for app in academics students enrollment payments notifications faq audit; do
+  cat > apps/$app/apps.py <<EOF
+from django.apps import AppConfig
+
+
+class ${app^}Config(AppConfig):
+    default_auto_field = "django.db.models.BigAutoField"
+    name = "apps.$app"
+EOF
+done
+
