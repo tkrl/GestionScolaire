@@ -141,7 +141,7 @@ inscription-univ/
 ## Endpoints API
 
 Les routes sont montées sous `/account/` (voir `config/urls.py`).
-Les endpoints d'authentification sont montés sous `/account/auth/` (Djoser + JWT + vue Google personnalisée).
+Les endpoints d'authentification sont montés sous `/account/auth/` (Djoser + JWT + social-auth / Google OAuth2).
 
 | Méthode | Endpoint | Rôle |
 |---------|----------|------|
@@ -150,10 +150,57 @@ Les endpoints d'authentification sont montés sous `/account/auth/` (Djoser + JW
 | `POST` | `/account/auth/jwt/refresh/` | Rafraîchir le access token |
 | `POST` | `/account/auth/jwt/verify/` | Vérifier un access token |
 | `GET` | `/account/auth/users/me/` | Profil connecté (JWT requis) |
-| `POST` | `/account/auth/o/google-oauth2/` | Échange code Google → `{ access, refresh, user }` |
+| `GET` | `/account/auth/o/google-oauth2/?redirect_uri=…` | URL d'autorisation Google (`authorization_url`) |
+| `POST` | `/account/auth/o/google-oauth2/` | Échange code + state (form-urlencoded) → `{ access, refresh, user }` |
 
 Djoser expose également les endpoints d'activation, de réinitialisation de mot de passe, etc.
 L'interface d'administration est disponible sur `/admin/`.
+
+### API métier (inscriptions, réinscriptions, pièces, paiements)
+
+Toutes les routes ci-dessous sont montées sous `/api/` et exigent un JWT
+(`Authorization: Bearer <access>`). Les routes « parent » ne renvoient que les
+dossiers du tuteur connecté (404 pour un dossier d'un autre parent).
+
+| Méthode | Endpoint | Rôles | Description |
+|---------|----------|-------|-------------|
+| `GET` | `/api/classes/` | Tous | Classes de l'année (ou `?annee_scolaire=<uuid>`) avec places restantes, tarif et options |
+| `GET` | `/api/inscriptions/` | Tous | Liste des dossiers visibles (filtres `statut`, `type_inscription`, `annee_scolaire`) |
+| `POST` | `/api/inscriptions/` | Parent / staff | Créer une inscription (élève imbriqué + classe + options) |
+| `GET` | `/api/inscriptions/<uuid>/` | Tous | Détail : pièces, options, historique, montants |
+| `PATCH` | `/api/inscriptions/<uuid>/` | Tous | Modifier l'élève / les options en `EN_COURS_SAISIE` |
+| `POST` | `/api/inscriptions/<uuid>/soumettre/` | Tous | `EN_COURS_SAISIE` → `EN_ATTENTE_PIECES` |
+| `POST` | `/api/inscriptions/<uuid>/verifier/` | Secrétariat | Contrôle des pièces → `EN_ATTENTE_PAIEMENT` |
+| `POST` | `/api/inscriptions/<uuid>/refuser/` | Secrétariat | Refus avec `motif` obligatoire |
+| `POST` | `/api/inscriptions/<uuid>/liste-attente/` | Tous | Placer le dossier en liste d'attente |
+| `POST` | `/api/inscriptions/<uuid>/promouvoir/` | Secrétariat | Attribuer une place libérée |
+| `GET` | `/api/inscriptions/<uuid>/pieces/` | Tous | Lister les pièces déposées |
+| `POST` | `/api/inscriptions/<uuid>/pieces/` | Tous | Déposer une pièce (`type_document` + `fichier`, PDF/JPEG/PNG ≤ 5 Mo) |
+| `POST` | `/api/pieces/<uuid>/verifier/` | Secrétariat | Valider (`VALIDEE`) ou rejeter (`REJETEE` + `motif`) une pièce |
+| `POST` | `/api/reinscriptions/rechercher/` | Tous | Recherche par `matricule` : préremplissage, `deja_inscrit`, `solde_anterieur`, classes |
+| `POST` | `/api/reinscriptions/` | Tous | Créer une réinscription (`matricule`, nouvelle `classe`, options, infos mises à jour) |
+| `GET` | `/api/paiements/` | Tous | Paiements visibles (filtres `statut`, `inscription`) |
+| `POST` | `/api/paiements/initier/` | Parent / staff | Paiement en ligne : crée un `Paiement` `EN_ATTENTE` + instructions |
+| `POST` | `/api/paiements/webhook/` | Public (simulation) | Confirme/échoue un paiement par `reference_transaction` (idempotent) |
+| `POST` | `/api/paiements/guichet/` | Caisse | Paiement immédiat `REUSSI` + reçu |
+| `GET` | `/api/recus/<uuid>/` | Tous | Détail d'un reçu |
+| `GET` | `/api/recus/verifier/<jeton>/` | Public | Vérification du reçu via le jeton du QR code |
+
+Règles principales :
+
+- **Classe pleine** : sans `accepter_liste_attente=true`, la création renvoie
+  `409 CLASSE_PLEINE` ; avec l'accord du parent, le dossier passe en
+  `LISTE_ATTENTE` avec un `rang_liste_attente`.
+- **Pièces obligatoires** : nouvelle inscription = acte de naissance, certificat
+  médical, carnet de vaccination, photo ; réinscription = acte de naissance.
+- **Paiement** : un paiement en ligne valide le dossier dès que
+  `solde_restant == 0` (matricule attribué automatiquement, reçu créé,
+  notification envoyée). Le paiement au guichet produit immédiatement le reçu.
+- **Réinscription** : recherche par matricule + lien tuteur, blocage si décision
+  de fin d'année `REFUSE`, détection de doublon (`DEJA_INSCRIT`), affichage des
+  arriérés (`solde_anterieur`) sans blocage du parcours.
+- Le webhook est une **simulation de développement** : en production, validez la
+  signature de l'opérateur avant de traiter le paiement.
 
 ## Authentification et rôles
 
@@ -162,8 +209,11 @@ L'interface d'administration est disponible sur `/admin/`.
 - **CORS** : origine autorisée `http://localhost:5173` avec credentials.
 - **Rôles** (`Role`) : `PARENT`, `SECRETARIAT`, `CAISSE`, `ADMINISTRATEUR`.
 - Le modèle utilisateur (`Utilisateur`) est le modèle d'authentification Django (`AUTH_USER_MODEL = "accounts.Utilisateur"`).
-- **Google OAuth2** : vue personnalisée `GoogleAuthView` (`apps/accounts/views.py`) qui échange le code Google
-  directement contre des tokens JWT, sans dépendre de la session Django (évite les problèmes SameSite cross-origin).
+- **Google OAuth2** : endpoints Djoser (`djoser.social.urls`) sous `/account/auth/o/google-oauth2/`.
+  Le `GET` construit l'URL d'autorisation et conserve le `state` + `redirect_uri` en session ; le `POST`
+  (form-urlencoded) échange le code via social-auth, crée le compte ou l'associe par email, puis génère les JWT.
+  La configuration (scopes, pipeline, mapping `first_name → prenom`, `last_name → nom`) est dans
+  `config/settings.py` ; le champ `fournisseur_oauth` est renseigné par `apps/accounts/pipeline.py`.
 
 ### Workflow d'inscription (`Inscription`)
 
@@ -197,8 +247,20 @@ Les autres applications ne sont pas encore enregistrées dans l'admin.
 - **Base de données** : SQLite par défaut (`db.sqlite3`), PostgreSQL via `DATABASE_URL` (config `production`).
 - **JWT** : `ACCESS_TOKEN_LIFETIME = 30 min`, `REFRESH_TOKEN_LIFETIME = 7 jours`.
 - **Migrations** : présentes pour `accounts, students, academics, enrollment, payments, notifications, faq, audit`.
-  Les apps `user` et `Inscription` n'ont pas encore de modèles/migrations.
-- **Tests** : la structure de tests est en place (`apps/*/tests.py`) mais non implémentée.
+  La migration `enrollment.0003` ajoute `decision_fin_annee` et `motif_decision`.
+- **Médias** : pièces justificatives stockées dans `media/pieces/<numero_dossier>/`
+  (`MEDIA_ROOT`), servies par Django en développement.
+- **Tests** : logique métier (`apps/*/tests.py`) + API REST
+  (`apps/enrollment/tests_api.py`, `apps/payments/tests_api.py`).
+
+```bash
+.venv/bin/python manage.py test apps.enrollment.tests
+.venv/bin/python manage.py test apps.enrollment.tests_api
+.venv/bin/python manage.py test apps.payments.tests
+.venv/bin/python manage.py test apps.payments.tests_api
+.venv/bin/python manage.py test apps.accounts
+```
+
 - **Frontend associé** : `../frontend` (Vite + React + TypeScript).
 
 ## Liens utiles

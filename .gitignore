@@ -9,4 +9,9 @@ wheels/
 # Virtual environments
 .venv
 .env
-./.gitignore
+
+# Fichiers envoyés par les utilisateurs
+media/
+.sqlite
+*.sqlite
+*.sqlite3

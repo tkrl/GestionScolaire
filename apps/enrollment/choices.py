@@ -27,3 +27,10 @@ class StatutPiece(models.TextChoices):
     EN_ATTENTE = "EN_ATTENTE", "En attente"
     VALIDEE = "VALIDEE", "Validée"
     REJETEE = "REJETEE", "Rejetée"
+
+
+class DecisionFinAnnee(models.TextChoices):
+    ADMIS = "ADMIS", "Admis"
+    REDOUBLE = "REDOUBLE", "Redouble"
+    REFUSE = "REFUSE", "Refusé"
+

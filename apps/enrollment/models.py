@@ -10,6 +10,7 @@ from django.utils import timezone
 from apps.academics.models import AnneeScolaire, Classe, OptionAnnexe, Tarif
 from apps.core.models import BaseModel, montant_field
 from apps.enrollment.choices import (
+    DecisionFinAnnee,
     StatutInscription,
     StatutPiece,
     TypeDocument,
@@ -21,7 +22,7 @@ S = StatutInscription
 
 # Transitions autorisées (à ajuster selon vos règles métier)
 TRANSITIONS = {
-    S.EN_COURS_SAISIE: {S.EN_ATTENTE_PIECES},
+    S.EN_COURS_SAISIE: {S.EN_ATTENTE_PIECES, S.LISTE_ATTENTE},
     S.EN_ATTENTE_PIECES: {S.EN_ATTENTE_PAIEMENT, S.LISTE_ATTENTE, S.REFUSE},
     S.EN_ATTENTE_PAIEMENT: {S.VALIDE, S.LISTE_ATTENTE, S.REFUSE},
     S.LISTE_ATTENTE: {S.EN_ATTENTE_PAIEMENT, S.REFUSE},
@@ -53,6 +54,10 @@ class Inscription(BaseModel):
     rang_liste_attente = models.PositiveIntegerField(null=True, blank=True)
     etablissement_origine = models.CharField(max_length=200, blank=True)
     date_soumission = models.DateTimeField(null=True, blank=True)
+    decision_fin_annee = models.CharField(
+        max_length=20, choices=DecisionFinAnnee.choices, blank=True
+    )
+    motif_decision = models.TextField(blank=True)
 
     class Meta:
         ordering = ["-created_at"]

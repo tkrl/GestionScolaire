@@ -19,7 +19,10 @@ ou avec pytest (si configuré) :
 from django.test import TestCase
 from django.contrib.auth import get_user_model
 from rest_framework import status
-from unittest.mock import patch, MagicMock
+from unittest.mock import patch
+import urllib.parse
+
+from social_core.backends.google import GoogleOAuth2
 
 Utilisateur = get_user_model()
 
@@ -132,97 +135,115 @@ class ConnexionEmailMotDePasseTests(TestCase):
 class ConnexionGoogleOAuth2Tests(TestCase):
     """Tests de connexion via Google OAuth2 (échange code d'autorisation -> JWT).
 
-    Les appels vers les APIs Google (oauth2.googleapis.com et
-    www.googleapis.com) sont mockés pour ne pas dépendre du réseau ni de
-    vrais identifiants Google.
+    L'échange se fait en deux temps, comme dans le frontend :
+      1. GET  /account/auth/o/google-oauth2/ -> URL d'autorisation + session
+      2. POST /account/auth/o/google-oauth2/ -> code + state -> JWT
+
+    Les appels réseau vers Google sont mockés.
     """
 
-    @patch("apps.accounts.views.requests.post")
-    @patch("apps.accounts.views.requests.get")
-    def test_connexion_google_reussie_cree_utilisateur(self, mock_get, mock_post):
-        """Un code Google valide crée l'utilisateur et retourne les JWT."""
-        # 1. Mock : échange code Google -> access token Google
-        mock_post.return_value = MagicMock()
-        mock_post.return_value.raise_for_status = MagicMock()
-        mock_post.return_value.json.return_value = {
-            "access_token": "google-access-token",
-        }
+    REDIRECT_URI = "http://localhost:5173/auth/google/callback"
 
-        # 2. Mock : récupération du profil Google
-        mock_get.return_value = MagicMock()
-        mock_get.return_value.raise_for_status = MagicMock()
-        mock_get.return_value.json.return_value = {
+    def _autorisation(self):
+        """Lance le flow et retourne le state OAuth stocké en session."""
+        response = self.client.get(GOOGLE_URL, {"redirect_uri": self.REDIRECT_URI})
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+
+        authorization_url = response.json()["authorization_url"]
+        query = urllib.parse.parse_qs(
+            urllib.parse.urlparse(authorization_url).query
+        )
+        self.assertIn("state", query)
+        return query["state"][0]
+
+    def _echanger(self, state, profile):
+        """Échange le code Google contre des JWT avec un profil mocké."""
+        payload = urllib.parse.urlencode(
+            {
+                "code": "code-autorisation-google",
+                "state": state,
+                "redirect_uri": self.REDIRECT_URI,
+            }
+        )
+        with (
+            patch.object(
+                GoogleOAuth2,
+                "request_access_token",
+                return_value={"access_token": "google-access-token"},
+            ),
+            patch.object(GoogleOAuth2, "user_data", return_value=profile),
+        ):
+            return self.client.post(
+                GOOGLE_URL,
+                payload,
+                content_type="application/x-www-form-urlencoded",
+            )
+
+    def test_connexion_google_reussie_cree_utilisateur(self):
+        """Un code Google valide crée l'utilisateur et retourne les JWT."""
+        profile = {
+            "sub": "google-sub-1",
             "email": "google.user@example.com",
+            "email_verified": True,
             "given_name": "Alice",
             "family_name": "Martin",
+            "name": "Alice Martin",
         }
 
-        payload = {
-            "code": "code-autorisation-google",
-            "state": "etat-oauth",
-            "redirect_uri": "http://localhost:5173/auth/google/callback",
-        }
-        response = self.client.post(GOOGLE_URL, payload, format="json")
+        state = self._autorisation()
+        response = self._echanger(state, profile)
 
-        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
         data = response.json()
         self.assertIn("access", data)
         self.assertIn("refresh", data)
-        self.assertIn("user", data)
-        self.assertEqual(data["user"]["email"], "google.user@example.com")
 
-        # L'utilisateur a bien été créé en base
-        self.assertTrue(
-            Utilisateur.objects.filter(email="google.user@example.com").exists()
-        )
         user = Utilisateur.objects.get(email="google.user@example.com")
         self.assertEqual(user.prenom, "Alice")
         self.assertEqual(user.nom, "Martin")
         self.assertEqual(user.fournisseur_oauth, "google")
+        self.assertFalse(user.has_usable_password())
 
-    @patch("apps.accounts.views.requests.post")
-    @patch("apps.accounts.views.requests.get")
-    def test_connexion_google_utilisateur_existant(self, mock_get, mock_post):
-        """Si l'utilisateur existe déjà, pas de doublon en base."""
-        Utilisateur.objects.create_user(
+    def test_connexion_google_utilisateur_existant(self):
+        """Un compte mot de passe existant est associé, sans doublon."""
+        user = Utilisateur.objects.create_user(
             email="google.user@example.com",
-            password=None,
-            nom="Martin",
-            prenom="Alice",
-            fournisseur_oauth="google",
+            password="Motdepasse123!",
+            nom="Ancien",
+            prenom="Nom",
         )
-
-        mock_post.return_value = MagicMock()
-        mock_post.return_value.raise_for_status = MagicMock()
-        mock_post.return_value.json.return_value = {
-            "access_token": "google-access-token",
-        }
-
-        mock_get.return_value = MagicMock()
-        mock_get.return_value.raise_for_status = MagicMock()
-        mock_get.return_value.json.return_value = {
+        profile = {
+            "sub": "google-sub-2",
             "email": "google.user@example.com",
+            "email_verified": True,
             "given_name": "Alice",
             "family_name": "Martin",
+            "name": "Alice Martin",
         }
 
-        payload = {
-            "code": "code-autorisation-google",
-            "state": "etat-oauth",
-            "redirect_uri": "http://localhost:5173/auth/google/callback",
-        }
-        response = self.client.post(GOOGLE_URL, payload, format="json")
+        state = self._autorisation()
+        response = self._echanger(state, profile)
 
-        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
         self.assertEqual(
             Utilisateur.objects.filter(email="google.user@example.com").count(), 1
         )
 
+        user.refresh_from_db()
+        self.assertEqual(user.prenom, "Alice")
+        self.assertEqual(user.nom, "Martin")
+        self.assertEqual(user.fournisseur_oauth, "google")
+        self.assertTrue(user.has_usable_password())
+
     def test_connexion_google_code_manquant(self):
         """L'absence du code d'autorisation retourne une erreur 400."""
-        response = self.client.post(GOOGLE_URL, {}, format="json")
+        response = self.client.post(
+            GOOGLE_URL,
+            urllib.parse.urlencode({"state": "etat-inconnu"}),
+            content_type="application/x-www-form-urlencoded",
+        )
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
-        self.assertIn("detail", response.json())
+        self.assertIn("non_field_errors", response.json())
 
 
 class ProfilConnecteTests(TestCase):

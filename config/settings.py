@@ -132,8 +132,30 @@ SOCIAL_AUTH_GOOGLE_OAUTH2_SCOPE = [
 ]
 SOCIAL_AUTH_GOOGLE_OAUTH2_IGNORE_DEFAULT_SCOPE = True
 SOCIAL_AUTH_USERNAME_IS_FULL_EMAIL = True       # indispensable : pas de champ username
-SOCIAL_AUTH_USER_FIELDS = ["email", "first_name", "last_name"]
+# Le modèle Utilisateur n'a pas de champs first_name/last_name : on ne demande
+# que l'email à la création, puis on mappe les noms Google vers nom/prenom.
+SOCIAL_AUTH_USER_FIELDS = ["email"]
+SOCIAL_AUTH_USER_FIELD_MAPPING = {
+    "first_name": "prenom",
+    "last_name": "nom",
+}
 SOCIAL_AUTH_GOOGLE_OAUTH2_EXTRA_DATA = ["first_name", "last_name"]
+# Connexion Google autorisée même si un compte mot de passe existe déjà avec
+# le même email (Google garantit que l'email est vérifié).
+SOCIAL_AUTH_PIPELINE = (
+    "social_core.pipeline.social_auth.social_details",
+    "social_core.pipeline.social_auth.social_names",
+    "social_core.pipeline.social_auth.social_uid",
+    "social_core.pipeline.social_auth.auth_allowed",
+    "social_core.pipeline.social_auth.social_user",
+    "social_core.pipeline.social_auth.associate_by_email",
+    "social_core.pipeline.user.get_username",
+    "social_core.pipeline.user.create_user",
+    "social_core.pipeline.social_auth.associate_user",
+    "social_core.pipeline.social_auth.load_extra_data",
+    "social_core.pipeline.user.user_details",
+    "apps.accounts.pipeline.set_oauth_provider",
+)
 SOCIAL_AUTH_GOOGLE_OAUTH2_REDIRECT_URI = os.environ.get(
     "GOOGLE_REDIRECT_URI", "http://localhost:8000/account/auth/o/google-oauth2/"
 )
@@ -219,6 +241,10 @@ USE_TZ = True
 # https://docs.djangoproject.com/en/6.1/howto/static-files/
 
 STATIC_URL = 'static/'
+
+# Fichiers envoyés par les utilisateurs (pièces justificatives, reçus PDF…)
+MEDIA_URL = '/media/'
+MEDIA_ROOT = BASE_DIR / 'media'
 
 
 # Email

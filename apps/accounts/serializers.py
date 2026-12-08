@@ -6,8 +6,8 @@ from apps.accounts.models import Utilisateur
 class UserSerializer(serializers.ModelSerializer):
     class Meta:
         model = Utilisateur
-        fields = ("id", "email", "nom", "prenom", "role", "is_active", "a2fa_active")
-        read_only_fields = ("id", "role", "is_active", "a2fa_active")
+        fields = ("id", "email", "nom", "prenom", "role", "telephone", "fournisseur_oauth", "is_active", "a2fa_active")
+        read_only_fields = ("id", "role", "is_active", "a2fa_active", "fournisseur_oauth")
 
 
 class UserCreateSerializer(serializers.ModelSerializer):
